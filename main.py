@@ -1,15 +1,21 @@
+"""PDFSorter application entry point."""
 
 from pathlib import Path
-from datetime import datetime
 import re
 
 import pymupdf
 import pytesseract
 from PIL import Image
 
+from pdfsorter.date_parser import (
+    normalize_ocr_dates,
+    find_first_time,
+    find_first_datetime,
+)
+
 
 # ==========================================
-# NASTAVENIA
+# CONFIGURATION
 # ==========================================
 
 PDF_FOLDER = Path(r"D:\_download")
@@ -23,156 +29,19 @@ pytesseract.pytesseract.tesseract_cmd = TESSERACT_PATH
 OCR_LANGUAGE = "slk+eng"
 OCR_DPI = 300
 
-# False = iba návrh názvov
-# True = skutočné premenovanie
-RENAME_FILES = True
+# False = preview proposed filenames only
+# True = rename PDF files
+RENAME_FILES = False
 
 
 # ==========================================
-# DÁTUM A ČAS
+# OCR PROCESSING
 # ==========================================
 
-DATE_PATTERN = re.compile(
-    r"(?<!\d)"
-    r"(?:"
-    r"\d{4}[./-]\d{1,2}[./-]\d{1,2}\.?"
-    r"|"
-    r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}"
-    r")"
-    r"(?:[ \t]*\d{1,2}\s*:\s*\d{2}"
-    r"(?:\s*:\s*\d{2})?)?"
-    r"(?!\d)"
-)
+def ocr_page(page: pymupdf.Page) -> str:
+    """Extract text from a PDF page using Tesseract OCR."""
 
-DATE_SPACE_PATTERN = re.compile(
-    r"(?<!\d)"
-    r"(\d{2})\s+(\d{2})\s+(\d{4})\s+"
-    r"(\d{2})\s+(\d{2})\s+(\d{2})"
-    r"(?!\d)"
-)
-
-TIME_PATTERN = re.compile(
-    r"\b([01]?\d|2[0-3])\s*:\s*([0-5]\d)"
-    r"(?:\s*:\s*([0-5]\d))?\b"
-)
-
-def normalize_ocr_dates(text):
-    # 08. 09. 2024 -> 08.09.2024
-    # 18: 20:15 -> 18:20:15
-
-    text = re.sub(r"(?<=\d)\s*([./-])\s*(?=\d)", r"\1", text)
-    text = re.sub(r"(?<=\d)\s*:\s*(?=\d)", ":", text)
-
-    return text
-
-def find_first_time(text):
-    match = TIME_PATTERN.search(text)
-
-    if match:
-        hours = int(match.group(1))
-        minutes = int(match.group(2))
-        seconds = int(match.group(3) or 0)
-
-        return hours, minutes, seconds
-
-    return None
-
-
-def parse_datetime(value):
-    value = re.sub(r"\s*:\s*", ":", value)
-    value = re.sub(r"\s+", " ", value).strip()
-
-    formats = [
-        "%d.%m.%Y %H:%M:%S",
-        "%d.%m.%Y %H:%M",
-        "%d.%m.%y %H:%M:%S",
-        "%d.%m.%y %H:%M",
-
-        "%d/%m/%Y %H:%M:%S",
-        "%d/%m/%Y %H:%M",
-        "%d/%m/%y %H:%M:%S",
-        "%d/%m/%y %H:%M",
-
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",
-
-        "%d.%m.%Y",
-        "%d.%m.%y",
-        "%d/%m/%Y",
-        "%d/%m/%y",
-        "%Y-%m-%d",
-
-        "%d-%m-%Y %H:%M:%S",
-        "%d-%m-%Y %H:%M",
-        "%d-%m-%y %H:%M:%S",
-        "%d-%m-%y %H:%M",
-        "%d-%m-%Y",
-        "%d-%m-%y",        
-
-        "%Y.%m.%d. %H:%M:%S",
-        "%Y.%m.%d. %H:%M",
-        "%Y.%m.%d.",
-        "%Y.%m.%d %H:%M:%S",
-        "%Y.%m.%d %H:%M",
-        "%Y.%m.%d",        
-
-        "%Y/%m/%d %H:%M:%S",
-        "%Y/%m/%d %H:%M",
-        "%Y/%m/%d",
-        "%Y-%m-%d",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",        
-    ]
-
-    for fmt in formats:
-        try:
-            return datetime.strptime(value, fmt)
-        except ValueError:
-            continue
-
-
-    return None
-
-
-def find_first_datetime(text):
-
-    # Bežné dátumy s bodkami, lomkami alebo pomlčkami
-    for match in DATE_PATTERN.finditer(text):
-        original = match.group()
-        date = parse_datetime(original)
-
-        if date:
-            has_time = ":" in original
-            return date, has_time, original
-
-    # Dátum a čas oddelené iba medzerami
-    # Napríklad: 04 09 2026 13 16 10
-    match = DATE_SPACE_PATTERN.search(text)
-
-    if match:
-        try:
-            day, month, year, hour, minute, second = map(
-                int, match.groups()
-            )
-
-            date = datetime(
-                year, month, day, hour, minute, second
-            )
-
-            return date, True, match.group()
-
-        except ValueError:
-            pass
-
-    return None, False, None
-
-
-# ==========================================
-# OCR
-# ==========================================
-
-def ocr_page(page):
-    pix = page.get_pixmap(
+    pixmap = page.get_pixmap(
         dpi=OCR_DPI,
         colorspace=pymupdf.csRGB,
         alpha=False
@@ -180,8 +49,8 @@ def ocr_page(page):
 
     image = Image.frombytes(
         "RGB",
-        (pix.width, pix.height),
-        pix.samples
+        (pixmap.width, pixmap.height),
+        pixmap.samples
     )
 
     return pytesseract.image_to_string(
@@ -191,7 +60,9 @@ def ocr_page(page):
     )
 
 
-def read_pdf_text(pdf_path):
+def read_pdf_text(pdf_path: Path) -> tuple[str, int]:
+    """Extract text from a PDF, using OCR when necessary."""
+
     all_text = []
     ocr_pages = 0
 
@@ -199,7 +70,7 @@ def read_pdf_text(pdf_path):
         for page in pdf:
             text = page.get_text("text")
 
-            # Ak stránka nemá text, použijeme OCR
+            # Use OCR if the page has no readable text.
             if not text.strip():
                 text = ocr_page(page)
                 ocr_pages += 1
@@ -210,16 +81,19 @@ def read_pdf_text(pdf_path):
 
 
 # ==========================================
-# OBCHODNÍK
+# MERCHANT EXTRACTION
 # ==========================================
 
-def get_merchant_name(text):
+def get_merchant_name(text: str) -> str | None:
+    """Extract a potential merchant name from the document text."""
+
     for line in text.splitlines():
         line = line.strip()
 
         if not line:
             continue
 
+        # Remove characters that are invalid in Windows filenames.
         name = re.sub(r'[<>:"/\\|?*]', '', line)
         name = re.sub(r"\s+", " ", name).strip(" .")
 
@@ -235,10 +109,16 @@ def get_merchant_name(text):
 
 
 # ==========================================
-# NOVÝ NÁZOV
+# FILENAME GENERATION
 # ==========================================
 
-def create_new_filename(date, has_time, merchant):
+def create_new_filename(
+    date,
+    has_time: bool,
+    merchant: str | None
+) -> str:
+    """Generate a standardized PDF filename."""
+
     parts = [date.strftime("%Y%m%d")]
 
     if has_time:
@@ -251,38 +131,51 @@ def create_new_filename(date, has_time, merchant):
 
 
 # ==========================================
-# PREMENOVANIE
+# FILE RENAMING
 # ==========================================
 
-def rename_pdf(pdf_path, date, has_time, merchant):
+def rename_pdf(
+    pdf_path: Path,
+    date,
+    has_time: bool,
+    merchant: str | None
+) -> None:
+    """Rename a PDF file without overwriting an existing file."""
+
     new_name = create_new_filename(
-        date, has_time, merchant
+        date,
+        has_time,
+        merchant
     )
 
     new_path = pdf_path.with_name(new_name)
 
-    print(f"  Nový názov: {new_name}")
+    print(f"  New filename: {new_name}")
 
     if pdf_path == new_path:
-        print("  Súbor už má správny názov.")
+        print("  The file already has the correct name.")
         return
 
     if new_path.exists():
-        print("  Preskočené: cieľový súbor už existuje.")
+        print("  Skipped: target file already exists.")
         return
 
     if RENAME_FILES:
         pdf_path.rename(new_path)
-        print("  Premenované.")
+        print("  File renamed successfully.")
+    else:
+        print("  Preview mode: file was not renamed.")
 
 
 # ==========================================
-# HLAVNÝ PROGRAM
+# MAIN APPLICATION
 # ==========================================
 
-def main():
+def main() -> None:
+    """Process scanned PDF files in the configured directory."""
+
     if not PDF_FOLDER.exists():
-        print(f"Adresár neexistuje: {PDF_FOLDER}")
+        print(f"Directory does not exist: {PDF_FOLDER}")
         return
 
     files = sorted(
@@ -292,28 +185,34 @@ def main():
         and file.name.lower().startswith("scan")
     )
 
-    print(f"Nájdených PDF súborov: {len(files)}")
+    print(f"PDF files found: {len(files)}")
 
     for file in files:
-        print(f"\nSúbor: {file.name}")
+        print(f"\nFile: {file.name}")
 
         try:
             text, ocr_pages = read_pdf_text(file)
             text = normalize_ocr_dates(text)
-            print(repr(text))
-            print("\n========== OCR TEXT ==========")
-            print(text)
-            print("========== KONIEC OCR ==========\n")
 
-            print(f"  OCR stránok: {ocr_pages}")
+            print(repr(text))
+            print("\n========== EXTRACTED TEXT ==========")
+            print(text)
+            print("========== END OF TEXT ==========\n")
+
+            print(f"  OCR pages: {ocr_pages}")
 
             if not text.strip():
-                print("  Nepodarilo sa získať text.")
+                print("  Unable to extract text.")
                 continue
 
             merchant = get_merchant_name(text)
-            date, has_time, original = find_first_datetime(text)
 
+            date, has_time, original = find_first_datetime(
+                text
+            )
+
+            # Search for a separate time if the date
+            # does not contain one.
             if date and not has_time:
                 time_parts = find_first_time(text)
 
@@ -323,25 +222,36 @@ def main():
                         minute=time_parts[1],
                         second=time_parts[2]
                     )
-                    has_time = True            
+
+                    has_time = True
 
             if date:
-                print("  Rozpoznaný dátum:", date.strftime("%Y-%m-%d"))
                 print(
-                    "  Rozpoznaný čas:",
-                    date.strftime("%H:%M:%S") if has_time else "nenájdený"
-                )            
+                    "  Detected date:",
+                    date.strftime("%Y-%m-%d")
+                )
 
-            print(f"  Obchodník: {merchant or 'nenájdený'}")
-            print(f"  Dátum/čas: {original or 'nenájdený'}")
+                print(
+                    "  Detected time:",
+                    date.strftime("%H:%M:%S")
+                    if has_time else "not found"
+                )
+
+            print(f"  Merchant: {merchant or 'not found'}")
+            print(f"  Date/time: {original or 'not found'}")
 
             if date:
-                rename_pdf(file, date, has_time, merchant)
+                rename_pdf(
+                    file,
+                    date,
+                    has_time,
+                    merchant
+                )
             else:
-                print("  Preskočené: dátum nenájdený.")
+                print("  Skipped: date not found.")
 
         except Exception as error:
-            print(f"  CHYBA: {error}")
+            print(f"  ERROR: {error}")
 
 
 if __name__ == "__main__":
