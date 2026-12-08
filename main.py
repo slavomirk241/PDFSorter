@@ -1,11 +1,13 @@
 """PDFSorter application entry point."""
 
 from pathlib import Path
+from datetime import datetime
 import re
 
-import pymupdf
-import pytesseract
-from PIL import Image
+from pdfsorter.ocr import (
+    configure_tesseract,
+    read_pdf_text,
+)
 
 from pdfsorter.date_parser import (
     normalize_ocr_dates,
@@ -24,61 +26,13 @@ TESSERACT_PATH = (
     r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 )
 
-pytesseract.pytesseract.tesseract_cmd = TESSERACT_PATH
-
 OCR_LANGUAGE = "slk+eng"
 OCR_DPI = 300
+OCR_PSM = 4
 
 # False = preview proposed filenames only
 # True = rename PDF files
 RENAME_FILES = False
-
-
-# ==========================================
-# OCR PROCESSING
-# ==========================================
-
-def ocr_page(page: pymupdf.Page) -> str:
-    """Extract text from a PDF page using Tesseract OCR."""
-
-    pixmap = page.get_pixmap(
-        dpi=OCR_DPI,
-        colorspace=pymupdf.csRGB,
-        alpha=False
-    )
-
-    image = Image.frombytes(
-        "RGB",
-        (pixmap.width, pixmap.height),
-        pixmap.samples
-    )
-
-    return pytesseract.image_to_string(
-        image,
-        lang=OCR_LANGUAGE,
-        config="--psm 4"
-    )
-
-
-def read_pdf_text(pdf_path: Path) -> tuple[str, int]:
-    """Extract text from a PDF, using OCR when necessary."""
-
-    all_text = []
-    ocr_pages = 0
-
-    with pymupdf.open(pdf_path) as pdf:
-        for page in pdf:
-            text = page.get_text("text")
-
-            # Use OCR if the page has no readable text.
-            if not text.strip():
-                text = ocr_page(page)
-                ocr_pages += 1
-
-            all_text.append(text)
-
-    return "\n".join(all_text), ocr_pages
-
 
 # ==========================================
 # MERCHANT EXTRACTION
@@ -174,6 +128,8 @@ def rename_pdf(
 def main() -> None:
     """Process scanned PDF files in the configured directory."""
 
+    configure_tesseract(TESSERACT_PATH)
+
     if not PDF_FOLDER.exists():
         print(f"Directory does not exist: {PDF_FOLDER}")
         return
@@ -191,7 +147,13 @@ def main() -> None:
         print(f"\nFile: {file.name}")
 
         try:
-            text, ocr_pages = read_pdf_text(file)
+            text, ocr_pages = read_pdf_text(
+                file,
+                language=OCR_LANGUAGE,
+                dpi=OCR_DPI,
+                psm=OCR_PSM,
+            )            
+                        
             text = normalize_ocr_dates(text)
 
             print(repr(text))
