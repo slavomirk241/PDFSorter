@@ -1,6 +1,7 @@
 
 """PDFSorter application entry point."""
 
+import argparse
 import logging
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
@@ -28,6 +29,44 @@ from pdfsorter.config import (
     get_application_folder,
 )
 
+# ==========================================
+# COMMAND-LINE ARGUMENTS
+# ==========================================
+
+def parse_arguments() -> argparse.Namespace:
+    """Parse command-line arguments."""
+
+    parser = argparse.ArgumentParser(
+        description="Automatically rename scanned PDF documents."
+    )
+
+    parser.add_argument(
+        "--folder",
+        type=Path,
+        help="Override the configured PDF folder.",
+    )
+
+    mode = parser.add_mutually_exclusive_group()
+
+    mode.add_argument(
+        "--preview",
+        action="store_true",
+        help="Preview filenames without renaming files.",
+    )
+
+    mode.add_argument(
+        "--rename",
+        action="store_true",
+        help="Enable actual file renaming.",
+    )
+
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable detailed debug logging.",
+    )
+
+    return parser.parse_args()
 
 # ==========================================
 # LOGGING
@@ -78,6 +117,8 @@ def configure_logging(config) -> None:
 def main() -> None:
     """Process scanned PDF files in the configured directory."""
 
+    args = parse_arguments()
+
     # Load application configuration.
     try:
         config = load_config()
@@ -90,6 +131,22 @@ def main() -> None:
         ocr_dpi = config.getint("OCR", "dpi")
         ocr_psm = config.getint("OCR", "psm")
 
+        # Override configuration with command-line arguments.
+        if args.folder is not None:
+            pdf_folder = args.folder
+
+        if args.preview:
+            rename_files = False
+
+        if args.rename:
+            rename_files = True
+
+        if args.debug:
+            if not config.has_section("Logging"):
+                config.add_section("Logging")
+
+            config.set("Logging", "level", "DEBUG")
+
         configure_logging(config)
 
     except Exception as error:
@@ -101,7 +158,7 @@ def main() -> None:
 
     # Configure Tesseract OCR.
     configure_tesseract(tesseract_path)
-
+    
     # Check the PDF directory.
     if not pdf_folder.is_dir():
         logging.error(
