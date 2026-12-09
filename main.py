@@ -1,7 +1,6 @@
 """PDFSorter application entry point."""
 
 from pathlib import Path
-from datetime import datetime
 import re
 
 from pdfsorter.ocr import (
@@ -13,6 +12,11 @@ from pdfsorter.date_parser import (
     normalize_ocr_dates,
     find_first_time,
     find_first_datetime,
+)
+
+from pdfsorter.file_manager import (
+    find_pdf_files,
+    rename_pdf,
 )
 
 
@@ -61,66 +65,6 @@ def get_merchant_name(text: str) -> str | None:
 
     return None
 
-
-# ==========================================
-# FILENAME GENERATION
-# ==========================================
-
-def create_new_filename(
-    date,
-    has_time: bool,
-    merchant: str | None
-) -> str:
-    """Generate a standardized PDF filename."""
-
-    parts = [date.strftime("%Y%m%d")]
-
-    if has_time:
-        parts.append(date.strftime("%H%M%S"))
-
-    if merchant:
-        parts.append(merchant)
-
-    return ".".join(parts) + ".pdf"
-
-
-# ==========================================
-# FILE RENAMING
-# ==========================================
-
-def rename_pdf(
-    pdf_path: Path,
-    date,
-    has_time: bool,
-    merchant: str | None
-) -> None:
-    """Rename a PDF file without overwriting an existing file."""
-
-    new_name = create_new_filename(
-        date,
-        has_time,
-        merchant
-    )
-
-    new_path = pdf_path.with_name(new_name)
-
-    print(f"  New filename: {new_name}")
-
-    if pdf_path == new_path:
-        print("  The file already has the correct name.")
-        return
-
-    if new_path.exists():
-        print("  Skipped: target file already exists.")
-        return
-
-    if RENAME_FILES:
-        pdf_path.rename(new_path)
-        print("  File renamed successfully.")
-    else:
-        print("  Preview mode: file was not renamed.")
-
-
 # ==========================================
 # MAIN APPLICATION
 # ==========================================
@@ -134,12 +78,7 @@ def main() -> None:
         print(f"Directory does not exist: {PDF_FOLDER}")
         return
 
-    files = sorted(
-        file for file in PDF_FOLDER.rglob("*")
-        if file.is_file()
-        and file.suffix.lower() == ".pdf"
-        and file.name.lower().startswith("scan")
-    )
+    files = find_pdf_files(PDF_FOLDER)
 
     print(f"PDF files found: {len(files)}")
 
@@ -207,8 +146,9 @@ def main() -> None:
                     file,
                     date,
                     has_time,
-                    merchant
-                )
+                    merchant,
+                    rename_files=RENAME_FILES,
+                )                
             else:
                 print("  Skipped: date not found.")
 
