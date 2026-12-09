@@ -1,7 +1,6 @@
 """PDFSorter application entry point."""
 
 from pathlib import Path
-import re
 
 from pdfsorter.ocr import (
     configure_tesseract,
@@ -18,6 +17,8 @@ from pdfsorter.file_manager import (
     find_pdf_files,
     rename_pdf,
 )
+
+from pdfsorter.merchant_parser import get_merchant_name
 
 
 # ==========================================
