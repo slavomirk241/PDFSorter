@@ -98,6 +98,15 @@ def normalize_ocr_dates(text: str) -> str:
         text
     )
 
+    # Restore the space between a dotted date and time.
+    # Example: 2026.07.09.19:47 -> 2026.07.09. 19:47
+    text = re.sub(
+        r"(?<!\d)(\d{4}\.\d{1,2}\.\d{1,2}\.)"
+        r"(\d{1,2}:\d{2})",
+        r"\1 \2",
+        text
+    )
+
     return text
 
 
