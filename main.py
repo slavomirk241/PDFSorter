@@ -1,3 +1,4 @@
+
 """PDFSorter application entry point."""
 
 from pathlib import Path
@@ -19,52 +20,8 @@ from pdfsorter.file_manager import (
 )
 
 from pdfsorter.merchant_parser import get_merchant_name
+from pdfsorter.config import load_config
 
-
-# ==========================================
-# CONFIGURATION
-# ==========================================
-
-PDF_FOLDER = Path(r"D:\_download")
-
-TESSERACT_PATH = (
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-)
-
-OCR_LANGUAGE = "slk+eng"
-OCR_DPI = 300
-OCR_PSM = 4
-
-# False = preview proposed filenames only
-# True = rename PDF files
-RENAME_FILES = False
-
-# ==========================================
-# MERCHANT EXTRACTION
-# ==========================================
-
-def get_merchant_name(text: str) -> str | None:
-    """Extract a potential merchant name from the document text."""
-
-    for line in text.splitlines():
-        line = line.strip()
-
-        if not line:
-            continue
-
-        # Remove characters that are invalid in Windows filenames.
-        name = re.sub(r'[<>:"/\\|?*]', '', line)
-        name = re.sub(r"\s+", " ", name).strip(" .")
-
-        if len(name) < 3:
-            continue
-
-        if not any(char.isalpha() for char in name):
-            continue
-
-        return name[:60]
-
-    return None
 
 # ==========================================
 # MAIN APPLICATION
@@ -73,14 +30,35 @@ def get_merchant_name(text: str) -> str | None:
 def main() -> None:
     """Process scanned PDF files in the configured directory."""
 
-    configure_tesseract(TESSERACT_PATH)
+    # Load application configuration.
+    try:
+        config = load_config()
 
-    if not PDF_FOLDER.exists():
-        print(f"Directory does not exist: {PDF_FOLDER}")
+        pdf_folder = Path(config["General"]["pdf_folder"])
+        rename_files = config.getboolean("General", "rename_files")
+
+        tesseract_path = config["OCR"]["tesseract_path"]
+        ocr_language = config["OCR"]["language"]
+        ocr_dpi = config.getint("OCR", "dpi")
+        ocr_psm = config.getint("OCR", "psm")
+
+    except Exception as error:
+        print(f"Configuration error: {error}")
         return
 
-    files = find_pdf_files(PDF_FOLDER)
+    # Configure Tesseract OCR.
+    configure_tesseract(tesseract_path)
 
+    # Check the PDF directory.
+    if not pdf_folder.is_dir():
+        print(f"Directory does not exist: {pdf_folder}")
+        return
+
+    # Find PDF files to process.
+    files = find_pdf_files(pdf_folder)
+
+    print(f"PDF folder: {pdf_folder}")
+    print(f"Rename files: {rename_files}")
     print(f"PDF files found: {len(files)}")
 
     for file in files:
@@ -89,11 +67,11 @@ def main() -> None:
         try:
             text, ocr_pages = read_pdf_text(
                 file,
-                language=OCR_LANGUAGE,
-                dpi=OCR_DPI,
-                psm=OCR_PSM,
-            )            
-                        
+                language=ocr_language,
+                dpi=ocr_dpi,
+                psm=ocr_psm,
+            )
+
             text = normalize_ocr_dates(text)
 
             print(repr(text))
@@ -122,7 +100,7 @@ def main() -> None:
                     date = date.replace(
                         hour=time_parts[0],
                         minute=time_parts[1],
-                        second=time_parts[2]
+                        second=time_parts[2],
                     )
 
                     has_time = True
@@ -148,8 +126,8 @@ def main() -> None:
                     date,
                     has_time,
                     merchant,
-                    rename_files=RENAME_FILES,
-                )                
+                    rename_files=rename_files,
+                )
             else:
                 print("  Skipped: date not found.")
 
