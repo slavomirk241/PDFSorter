@@ -1,0 +1,1 @@
+"""PDFSorter package for automated PDF document processing."""

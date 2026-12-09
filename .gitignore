@@ -1,0 +1,40 @@
+# Python bytecode and cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+
+# Build artifacts
+build/
+dist/
+*.exe
+*.spec
+
+# Log files
+*.log
+
+# Test cache and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local IDE settings
+.vscode/
+.idea/
+
+# Local configuration
+config.ini
+.env
+
+# Personal PDF documents
+*.pdf
+
+# Operating system files
+Thumbs.db
+.DS_Store
+
+# Log
+*.log.*

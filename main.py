@@ -1,319 +1,213 @@
 
+"""PDFSorter application entry point."""
+
+import argparse
+import logging
 from pathlib import Path
-from datetime import datetime
-import re
+from logging.handlers import RotatingFileHandler
 
-import pymupdf
-import pytesseract
-from PIL import Image
-
-
-# ==========================================
-# NASTAVENIA
-# ==========================================
-
-PDF_FOLDER = Path(r"D:\_download")
-
-TESSERACT_PATH = (
-    r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+from pdfsorter.ocr import (
+    configure_tesseract,
+    read_pdf_text,
 )
 
-pytesseract.pytesseract.tesseract_cmd = TESSERACT_PATH
+from pdfsorter.date_parser import (
+    normalize_ocr_dates,
+    find_first_time,
+    find_first_datetime,
+)
 
-OCR_LANGUAGE = "slk+eng"
-OCR_DPI = 300
+from pdfsorter.file_manager import (
+    find_pdf_files,
+    rename_pdf,
+)
 
-# False = iba návrh názvov
-# True = skutočné premenovanie
-RENAME_FILES = True
+from pdfsorter.merchant_parser import get_merchant_name
 
+from pdfsorter.config import (
+    load_config,
+    get_application_folder,
+)
 
 # ==========================================
-# DÁTUM A ČAS
+# COMMAND-LINE ARGUMENTS
 # ==========================================
 
-DATE_PATTERN = re.compile(
-    r"(?<!\d)"
-    r"(?:"
-    r"\d{4}[./-]\d{1,2}[./-]\d{1,2}\.?"
-    r"|"
-    r"\d{1,2}[./-]\d{1,2}[./-]\d{2,4}"
-    r")"
-    r"(?:[ \t]*\d{1,2}\s*:\s*\d{2}"
-    r"(?:\s*:\s*\d{2})?)?"
-    r"(?!\d)"
-)
+def parse_arguments() -> argparse.Namespace:
+    """Parse command-line arguments."""
 
-DATE_SPACE_PATTERN = re.compile(
-    r"(?<!\d)"
-    r"(\d{2})\s+(\d{2})\s+(\d{4})\s+"
-    r"(\d{2})\s+(\d{2})\s+(\d{2})"
-    r"(?!\d)"
-)
+    parser = argparse.ArgumentParser(
+        description="Automatically rename scanned PDF documents."
+    )
 
-TIME_PATTERN = re.compile(
-    r"\b([01]?\d|2[0-3])\s*:\s*([0-5]\d)"
-    r"(?:\s*:\s*([0-5]\d))?\b"
-)
+    parser.add_argument(
+        "--folder",
+        type=Path,
+        help="Override the configured PDF folder.",
+    )
 
-def normalize_ocr_dates(text):
-    # 08. 09. 2024 -> 08.09.2024
-    # 18: 20:15 -> 18:20:15
+    mode = parser.add_mutually_exclusive_group()
 
-    text = re.sub(r"(?<=\d)\s*([./-])\s*(?=\d)", r"\1", text)
-    text = re.sub(r"(?<=\d)\s*:\s*(?=\d)", ":", text)
+    mode.add_argument(
+        "--preview",
+        action="store_true",
+        help="Preview filenames without renaming files.",
+    )
 
-    return text
+    mode.add_argument(
+        "--rename",
+        action="store_true",
+        help="Enable actual file renaming.",
+    )
 
-def find_first_time(text):
-    match = TIME_PATTERN.search(text)
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable detailed debug logging.",
+    )
 
-    if match:
-        hours = int(match.group(1))
-        minutes = int(match.group(2))
-        seconds = int(match.group(3) or 0)
+    return parser.parse_args()
 
-        return hours, minutes, seconds
+# ==========================================
+# LOGGING
+# ==========================================
 
-    return None
+def configure_logging(config) -> None:
+    """Configure console and optional file logging."""
 
+    handlers = [logging.StreamHandler()]
 
-def parse_datetime(value):
-    value = re.sub(r"\s*:\s*", ":", value)
-    value = re.sub(r"\s+", " ", value).strip()
+    if config.getboolean("Logging", "enabled", fallback=True):
 
-    formats = [
-        "%d.%m.%Y %H:%M:%S",
-        "%d.%m.%Y %H:%M",
-        "%d.%m.%y %H:%M:%S",
-        "%d.%m.%y %H:%M",
+        log_filename = config.get(
+            "Logging",
+            "filename",
+            fallback="pdfsorter.log",
+        )
 
-        "%d/%m/%Y %H:%M:%S",
-        "%d/%m/%Y %H:%M",
-        "%d/%m/%y %H:%M:%S",
-        "%d/%m/%y %H:%M",
+        log_path = get_application_folder() / log_filename
 
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",
-
-        "%d.%m.%Y",
-        "%d.%m.%y",
-        "%d/%m/%Y",
-        "%d/%m/%y",
-        "%Y-%m-%d",
-
-        "%d-%m-%Y %H:%M:%S",
-        "%d-%m-%Y %H:%M",
-        "%d-%m-%y %H:%M:%S",
-        "%d-%m-%y %H:%M",
-        "%d-%m-%Y",
-        "%d-%m-%y",        
-
-        "%Y.%m.%d. %H:%M:%S",
-        "%Y.%m.%d. %H:%M",
-        "%Y.%m.%d.",
-        "%Y.%m.%d %H:%M:%S",
-        "%Y.%m.%d %H:%M",
-        "%Y.%m.%d",        
-
-        "%Y/%m/%d %H:%M:%S",
-        "%Y/%m/%d %H:%M",
-        "%Y/%m/%d",
-        "%Y-%m-%d",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",        
-    ]
-
-    for fmt in formats:
-        try:
-            return datetime.strptime(value, fmt)
-        except ValueError:
-            continue
-
-
-    return None
-
-
-def find_first_datetime(text):
-
-    # Bežné dátumy s bodkami, lomkami alebo pomlčkami
-    for match in DATE_PATTERN.finditer(text):
-        original = match.group()
-        date = parse_datetime(original)
-
-        if date:
-            has_time = ":" in original
-            return date, has_time, original
-
-    # Dátum a čas oddelené iba medzerami
-    # Napríklad: 04 09 2026 13 16 10
-    match = DATE_SPACE_PATTERN.search(text)
-
-    if match:
-        try:
-            day, month, year, hour, minute, second = map(
-                int, match.groups()
+        handlers.append(
+            RotatingFileHandler(
+                log_path,
+                maxBytes=5 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
             )
+        )
 
-            date = datetime(
-                year, month, day, hour, minute, second
-            )
+    log_level = config.get(
+        "Logging",
+        "level",
+        fallback="INFO",
+    ).upper()
 
-            return date, True, match.group()
-
-        except ValueError:
-            pass
-
-    return None, False, None
-
-
-# ==========================================
-# OCR
-# ==========================================
-
-def ocr_page(page):
-    pix = page.get_pixmap(
-        dpi=OCR_DPI,
-        colorspace=pymupdf.csRGB,
-        alpha=False
-    )
-
-    image = Image.frombytes(
-        "RGB",
-        (pix.width, pix.height),
-        pix.samples
-    )
-
-    return pytesseract.image_to_string(
-        image,
-        lang=OCR_LANGUAGE,
-        config="--psm 4"
+    logging.basicConfig(
+        level=log_level,
+        format="%(asctime)s | %(levelname)-8s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        handlers=handlers,
     )
 
 
-def read_pdf_text(pdf_path):
-    all_text = []
-    ocr_pages = 0
-
-    with pymupdf.open(pdf_path) as pdf:
-        for page in pdf:
-            text = page.get_text("text")
-
-            # Ak stránka nemá text, použijeme OCR
-            if not text.strip():
-                text = ocr_page(page)
-                ocr_pages += 1
-
-            all_text.append(text)
-
-    return "\n".join(all_text), ocr_pages
-
-
 # ==========================================
-# OBCHODNÍK
+# MAIN APPLICATION
 # ==========================================
 
-def get_merchant_name(text):
-    for line in text.splitlines():
-        line = line.strip()
+def main() -> None:
+    """Process scanned PDF files in the configured directory."""
 
-        if not line:
-            continue
+    args = parse_arguments()
 
-        name = re.sub(r'[<>:"/\\|?*]', '', line)
-        name = re.sub(r"\s+", " ", name).strip(" .")
+    # Load application configuration.
+    try:
+        config = load_config()
 
-        if len(name) < 3:
-            continue
+        pdf_folder = Path(config["General"]["pdf_folder"])
+        rename_files = config.getboolean("General", "rename_files")
 
-        if not any(char.isalpha() for char in name):
-            continue
+        tesseract_path = config["OCR"]["tesseract_path"]
+        ocr_language = config["OCR"]["language"]
+        ocr_dpi = config.getint("OCR", "dpi")
+        ocr_psm = config.getint("OCR", "psm")
 
-        return name[:60]
+        # Override configuration with command-line arguments.
+        if args.folder is not None:
+            pdf_folder = args.folder
 
-    return None
+        if args.preview:
+            rename_files = False
 
+        if args.rename:
+            rename_files = True
 
-# ==========================================
-# NOVÝ NÁZOV
-# ==========================================
+        if args.debug:
+            if not config.has_section("Logging"):
+                config.add_section("Logging")
 
-def create_new_filename(date, has_time, merchant):
-    parts = [date.strftime("%Y%m%d")]
+            config.set("Logging", "level", "DEBUG")
 
-    if has_time:
-        parts.append(date.strftime("%H%M%S"))
+        configure_logging(config)
 
-    if merchant:
-        parts.append(merchant)
-
-    return ".".join(parts) + ".pdf"
-
-
-# ==========================================
-# PREMENOVANIE
-# ==========================================
-
-def rename_pdf(pdf_path, date, has_time, merchant):
-    new_name = create_new_filename(
-        date, has_time, merchant
-    )
-
-    new_path = pdf_path.with_name(new_name)
-
-    print(f"  Nový názov: {new_name}")
-
-    if pdf_path == new_path:
-        print("  Súbor už má správny názov.")
+    except Exception as error:
+        print(f"Configuration error: {error}")
         return
 
-    if new_path.exists():
-        print("  Preskočené: cieľový súbor už existuje.")
+    logging.info("=" * 50)
+    logging.info("PDFSorter started")
+
+    # Configure Tesseract OCR.
+    configure_tesseract(tesseract_path)
+    
+    # Check the PDF directory.
+    if not pdf_folder.is_dir():
+        logging.error(
+            "Directory does not exist: %s",
+            pdf_folder,
+        )
         return
 
-    if RENAME_FILES:
-        pdf_path.rename(new_path)
-        print("  Premenované.")
+    # Find PDF files to process.
+    files = find_pdf_files(pdf_folder)
 
+    logging.info("PDF folder: %s", pdf_folder)
+    logging.info("Rename files: %s", rename_files)
+    logging.info("PDF files found: %d", len(files))
 
-# ==========================================
-# HLAVNÝ PROGRAM
-# ==========================================
-
-def main():
-    if not PDF_FOLDER.exists():
-        print(f"Adresár neexistuje: {PDF_FOLDER}")
-        return
-
-    files = sorted(
-        file for file in PDF_FOLDER.rglob("*")
-        if file.is_file()
-        and file.suffix.lower() == ".pdf"
-        and file.name.lower().startswith("scan")
-    )
-
-    print(f"Nájdených PDF súborov: {len(files)}")
+    renamed_count = 0
+    skipped_count = 0
+    error_count = 0
 
     for file in files:
-        print(f"\nSúbor: {file.name}")
+
+        logging.info("Processing file: %s", file.name)
 
         try:
-            text, ocr_pages = read_pdf_text(file)
-            text = normalize_ocr_dates(text)
-            print(repr(text))
-            print("\n========== OCR TEXT ==========")
-            print(text)
-            print("========== KONIEC OCR ==========\n")
+            text, ocr_pages = read_pdf_text(
+                file,
+                language=ocr_language,
+                dpi=ocr_dpi,
+                psm=ocr_psm,
+            )
 
-            print(f"  OCR stránok: {ocr_pages}")
+            text = normalize_ocr_dates(text)
+
+            logging.debug("Extracted text:\n%s", text)
+            logging.info("OCR pages: %d", ocr_pages)
 
             if not text.strip():
-                print("  Nepodarilo sa získať text.")
+                logging.warning("Unable to extract text.")
+                skipped_count += 1
                 continue
 
             merchant = get_merchant_name(text)
-            date, has_time, original = find_first_datetime(text)
 
+            date, has_time, original = find_first_datetime(
+                text
+            )
+
+            # Search for a separate time if the date
+            # does not contain one.
             if date and not has_time:
                 time_parts = find_first_time(text)
 
@@ -321,27 +215,64 @@ def main():
                     date = date.replace(
                         hour=time_parts[0],
                         minute=time_parts[1],
-                        second=time_parts[2]
+                        second=time_parts[2],
                     )
-                    has_time = True            
+
+                    has_time = True
 
             if date:
-                print("  Rozpoznaný dátum:", date.strftime("%Y-%m-%d"))
-                print(
-                    "  Rozpoznaný čas:",
-                    date.strftime("%H:%M:%S") if has_time else "nenájdený"
-                )            
+                logging.info(
+                    "Detected date: %s",
+                    date.strftime("%Y-%m-%d"),
+                )
 
-            print(f"  Obchodník: {merchant or 'nenájdený'}")
-            print(f"  Dátum/čas: {original or 'nenájdený'}")
+                logging.info(
+                    "Detected time: %s",
+                    date.strftime("%H:%M:%S")
+                    if has_time else "not found",
+                )
+
+            logging.info(
+                "Merchant: %s",
+                merchant or "not found",
+            )
+
+            logging.info(
+                "Date/time: %s",
+                original or "not found",
+            )
 
             if date:
-                rename_pdf(file, date, has_time, merchant)
+                new_path = rename_pdf(
+                    file,
+                    date,
+                    has_time,
+                    merchant,
+                    rename_files=rename_files,
+                )
+
+                if new_path:
+                    renamed_count += 1
+                else:
+                    skipped_count += 1
+
             else:
-                print("  Preskočené: dátum nenájdený.")
+                logging.warning("Skipped: date not found.")
+                skipped_count += 1
 
         except Exception as error:
-            print(f"  CHYBA: {error}")
+            logging.error("Processing error: %s", error)
+            error_count += 1
+
+    # Processing summary.
+    logging.info("-" * 50)
+    logging.info("Processing summary")
+    logging.info("Files found: %d", len(files))
+    logging.info("Files renamed: %d", renamed_count)
+    logging.info("Files skipped: %d", skipped_count)
+    logging.info("Errors: %d", error_count)
+    logging.info("PDFSorter finished")
+    logging.info("=" * 50)
 
 
 if __name__ == "__main__":
