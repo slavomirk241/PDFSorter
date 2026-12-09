@@ -35,3 +35,6 @@ config.ini
 # Operating system files
 Thumbs.db
 .DS_Store
+
+# Log
+*.log.*

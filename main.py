@@ -1,7 +1,9 @@
 
 """PDFSorter application entry point."""
 
+import logging
 from pathlib import Path
+from logging.handlers import RotatingFileHandler
 
 from pdfsorter.ocr import (
     configure_tesseract,
@@ -20,7 +22,53 @@ from pdfsorter.file_manager import (
 )
 
 from pdfsorter.merchant_parser import get_merchant_name
-from pdfsorter.config import load_config
+
+from pdfsorter.config import (
+    load_config,
+    get_application_folder,
+)
+
+
+# ==========================================
+# LOGGING
+# ==========================================
+
+def configure_logging(config) -> None:
+    """Configure console and optional file logging."""
+
+    handlers = [logging.StreamHandler()]
+
+    if config.getboolean("Logging", "enabled", fallback=True):
+
+        log_filename = config.get(
+            "Logging",
+            "filename",
+            fallback="pdfsorter.log",
+        )
+
+        log_path = get_application_folder() / log_filename
+
+        handlers.append(
+            RotatingFileHandler(
+                log_path,
+                maxBytes=5 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+        )
+
+    log_level = config.get(
+        "Logging",
+        "level",
+        fallback="INFO",
+    ).upper()
+
+    logging.basicConfig(
+        level=log_level,
+        format="%(asctime)s | %(levelname)-8s | %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        handlers=handlers,
+    )
 
 
 # ==========================================
@@ -42,27 +90,40 @@ def main() -> None:
         ocr_dpi = config.getint("OCR", "dpi")
         ocr_psm = config.getint("OCR", "psm")
 
+        configure_logging(config)
+
     except Exception as error:
         print(f"Configuration error: {error}")
         return
+
+    logging.info("=" * 50)
+    logging.info("PDFSorter started")
 
     # Configure Tesseract OCR.
     configure_tesseract(tesseract_path)
 
     # Check the PDF directory.
     if not pdf_folder.is_dir():
-        print(f"Directory does not exist: {pdf_folder}")
+        logging.error(
+            "Directory does not exist: %s",
+            pdf_folder,
+        )
         return
 
     # Find PDF files to process.
     files = find_pdf_files(pdf_folder)
 
-    print(f"PDF folder: {pdf_folder}")
-    print(f"Rename files: {rename_files}")
-    print(f"PDF files found: {len(files)}")
+    logging.info("PDF folder: %s", pdf_folder)
+    logging.info("Rename files: %s", rename_files)
+    logging.info("PDF files found: %d", len(files))
+
+    renamed_count = 0
+    skipped_count = 0
+    error_count = 0
 
     for file in files:
-        print(f"\nFile: {file.name}")
+
+        logging.info("Processing file: %s", file.name)
 
         try:
             text, ocr_pages = read_pdf_text(
@@ -74,15 +135,12 @@ def main() -> None:
 
             text = normalize_ocr_dates(text)
 
-            print(repr(text))
-            print("\n========== EXTRACTED TEXT ==========")
-            print(text)
-            print("========== END OF TEXT ==========\n")
-
-            print(f"  OCR pages: {ocr_pages}")
+            logging.debug("Extracted text:\n%s", text)
+            logging.info("OCR pages: %d", ocr_pages)
 
             if not text.strip():
-                print("  Unable to extract text.")
+                logging.warning("Unable to extract text.")
+                skipped_count += 1
                 continue
 
             merchant = get_merchant_name(text)
@@ -106,33 +164,58 @@ def main() -> None:
                     has_time = True
 
             if date:
-                print(
-                    "  Detected date:",
-                    date.strftime("%Y-%m-%d")
+                logging.info(
+                    "Detected date: %s",
+                    date.strftime("%Y-%m-%d"),
                 )
 
-                print(
-                    "  Detected time:",
+                logging.info(
+                    "Detected time: %s",
                     date.strftime("%H:%M:%S")
-                    if has_time else "not found"
+                    if has_time else "not found",
                 )
 
-            print(f"  Merchant: {merchant or 'not found'}")
-            print(f"  Date/time: {original or 'not found'}")
+            logging.info(
+                "Merchant: %s",
+                merchant or "not found",
+            )
+
+            logging.info(
+                "Date/time: %s",
+                original or "not found",
+            )
 
             if date:
-                rename_pdf(
+                new_path = rename_pdf(
                     file,
                     date,
                     has_time,
                     merchant,
                     rename_files=rename_files,
                 )
+
+                if new_path:
+                    renamed_count += 1
+                else:
+                    skipped_count += 1
+
             else:
-                print("  Skipped: date not found.")
+                logging.warning("Skipped: date not found.")
+                skipped_count += 1
 
         except Exception as error:
-            print(f"  ERROR: {error}")
+            logging.error("Processing error: %s", error)
+            error_count += 1
+
+    # Processing summary.
+    logging.info("-" * 50)
+    logging.info("Processing summary")
+    logging.info("Files found: %d", len(files))
+    logging.info("Files renamed: %d", renamed_count)
+    logging.info("Files skipped: %d", skipped_count)
+    logging.info("Errors: %d", error_count)
+    logging.info("PDFSorter finished")
+    logging.info("=" * 50)
 
 
 if __name__ == "__main__":

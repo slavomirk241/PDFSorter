@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from datetime import datetime
+import logging
 
 
 def find_pdf_files(
@@ -53,21 +54,26 @@ def rename_pdf(
 
     new_path = pdf_path.with_name(new_name)
 
-    print(f"  New filename: {new_name}")
+    logging.info("New filename: %s", new_name)
 
     if pdf_path == new_path:
-        print("  The file already has the correct name.")
+        logging.info("The file already has the correct name.")
         return None
 
     if new_path.exists():
-        print("  Skipped: target file already exists.")
+        logging.warning("Skipped: target file already exists.")
         return None
 
     if not rename_files:
-        print("  Preview mode: file was not renamed.")
+        logging.info("Preview mode: file was not renamed.")
         return None
 
     pdf_path.rename(new_path)
-    print("  File renamed successfully.")
+
+    logging.info(
+        "File renamed: %s -> %s",
+        pdf_path.name,
+        new_path.name,
+    )
 
     return new_path
