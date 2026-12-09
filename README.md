@@ -273,6 +273,45 @@ Merchant name detection uses a heuristic approach.
 Generated filenames may require manual correction when
 OCR results are inaccurate.
 
+
+## Building a Windows Executable
+
+Install development dependencies:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+```
+
+Build the executable using PyInstaller:
+
+```powershell
+python -m PyInstaller --onefile --name PDFSorter main.py
+```
+
+The executable will be available in:
+
+`dist/PDFSorter.exe`
+
+Copy the configuration file to the executable directory:
+
+```powershell
+Copy-Item config.example.ini dist/config.ini
+```
+
+Update the configuration according to your environment.
+
+Run the application in preview mode:
+
+```powershell
+.\dist\PDFSorter.exe --preview
+```
+
+The executable does not require a separate Python installation.
+
+Tesseract OCR and the required language data must still
+be installed separately.
+
+
 ## Roadmap
 
 - [x] PDF text extraction
@@ -284,7 +323,7 @@ OCR results are inaccurate.
 - [x] Command-line interface
 - [x] Automated unit tests
 - [ ] REST API integration with SKDATA
-- [ ] Standalone Windows executable build
+- [x] Standalone Windows executable build
 
 ## Author
 
